@@ -102,6 +102,16 @@ func (this *Environment) lookupRawProperty(key string) *optional.Optional[string
 	return optional.OfEmpty[string]()
 }
 
+func (this *Environment) lookupRawPropertyIn(key string, sources []PropertySource) *optional.Optional[string] {
+	for _, source := range sources {
+		if source.HasProperty(key) {
+			return optional.OfValue(source.Property(key))
+		}
+	}
+
+	return optional.OfEmpty[string]()
+}
+
 func (this *Environment) resolvePlaceholders(expression string) any {
 	return this.exprProcessor.Process(expression)
 }

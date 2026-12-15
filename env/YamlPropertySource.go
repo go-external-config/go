@@ -40,6 +40,9 @@ func (this *YamlPropertySource) flattenYaml(data any, prefix string, result map[
 			this.flattenYaml(value, newPrefix, result)
 		}
 	case []any:
+		if len(v) == 0 {
+			result[prefix] = "[]"
+		}
 		for i, value := range v {
 			newPrefix := fmt.Sprintf("%s[%d]", prefix, i)
 			this.flattenYaml(value, newPrefix, result)

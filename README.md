@@ -392,6 +392,8 @@ my.servers[0]=dev.example.com
 my.servers[1]=another.example.com
 ```
 
+An explicitly empty YAML list (`my.servers: []`) is represented as `my.servers=[]`.
+
 ## Configuration Properties
 
 Using `env.Value[string]("${property}")` to inject configuration properties can become cumbersome when working with multiple properties or hierarchical configuration. `go-external-config` provides an alternative approach that binds configuration properties directly to strongly typed Go structs.
@@ -410,6 +412,8 @@ env.ConfigurationProperties("db", &db)
 ```
 
 Property values are automatically converted to the corresponding Go field types during binding. In this example, `Port` is converted to an `int`, while the remaining fields are populated as strings. The same automatic type conversion applies when resolving individual properties using `env.Value[T]()`. 
+
+Configuration properties are bound to immediate struct fields, including unexported fields. Nested structs are not bound recursively and require explicit binding with their respective prefixes.
 
 > Host value will be looked-up in `db.Host` and `db.host` properties
 
@@ -451,6 +455,49 @@ component:
 ```
 
 The resulting clients inherit the shared configuration, with component-specific properties taking precedence. For example, `component.redis.poolSize` overrides `redis.poolSize`, while `redis.minIdleConns` retains its original value.
+
+### Binding Collections
+
+`env.ConfigurationProperties()` supports slices and maps with string keys. Collection elements can be scalar values, structs, or pointers to structs.
+
+```go
+type Server struct {
+	Host string
+	Port int
+}
+
+var config struct {
+	Servers map[string]*Server
+	Profiles []string
+}
+
+env.ConfigurationProperties("app", &config)
+```
+
+```yaml
+app:
+  servers:
+    primary:
+      host: localhost
+      port: 8080
+    secondary:
+      host: remotehost
+      port: 8081
+  profiles:
+    - prod
+    - live
+```
+
+#### Merging Collections
+
+When collections are configured in multiple property sources:
+
+- Maps are merged across property sources. Individual entries and their fields can be overridden by higher-priority sources.
+- Slices are replaced entirely by the highest-priority source defining the slice. An explicitly empty slice (`[]`) clears existing values.
+- Unspecified collections retain their programmatically initialized values.
+- Existing map entries and their unspecified fields are preserved.
+
+Slice indices must be contiguous and start at zero. Property placeholders and expressions are resolved against the entire Environment.
 
 ## Profiles
 

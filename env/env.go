@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -42,24 +43,202 @@ func ResolveRequiredPlaceholders(expression string) any {
 
 // Binds properties with the given prefix to the target struct using field names
 func ConfigurationProperties[T any](prefix string, target *T) *T {
-	targetType := reflect.TypeOf(target).Elem()
-	targetValue := reflect.ValueOf(target).Elem()
+	bindConfigurationProperties(prefix, reflect.ValueOf(target).Elem(), Instance().propertySources())
+	return target
+}
+
+func bindConfigurationProperties(prefix string, targetValue reflect.Value, sources []PropertySource) {
+	targetType := targetValue.Type()
+
 	for i := 0; i < targetType.NumField(); i++ {
-		reflectField := targetType.Field(i)
-		rawValue := Instance().lookupRawProperty(fmt.Sprintf("%s.%s", prefix, reflectField.Name))
-		if !rawValue.Present() && unicode.IsUpper(rune(reflectField.Name[0])) {
-			decapitalizedName := strings.ToLower(reflectField.Name[:1]) + reflectField.Name[1:]
-			rawValue = Instance().lookupRawProperty(fmt.Sprintf("%s.%s", prefix, decapitalizedName))
-		}
-		if !rawValue.Present() {
+		field := targetType.Field(i)
+		fieldValue := targetValue.Field(i)
+
+		if bindConfigurationProperty(prefix+"."+field.Name, fieldValue, sources) {
 			continue
 		}
-		value := ResolveRequiredPlaceholders(rawValue.Value())
-		targetFieldValue := targetValue.FieldByName(reflectField.Name)
-		converted := convertAsType(value, targetFieldValue.Type())
-		refl.Settable(targetFieldValue).Set(reflect.ValueOf(converted))
+
+		if unicode.IsUpper(rune(field.Name[0])) {
+			decapitalizedName := strings.ToLower(field.Name[:1]) + field.Name[1:]
+			bindConfigurationProperty(prefix+"."+decapitalizedName, fieldValue, sources)
+		}
 	}
-	return target
+}
+
+func bindConfigurationProperty(key string, targetValue reflect.Value, sources []PropertySource) bool {
+	switch targetValue.Kind() {
+	case reflect.Map:
+		return bindConfigurationMap(key, targetValue, sources)
+	case reflect.Slice:
+		return bindConfigurationSlice(key, targetValue, sources)
+	default:
+		return bindDirectProperty(key, targetValue, sources)
+	}
+}
+
+func bindDirectProperty(key string, targetValue reflect.Value, sources []PropertySource) bool {
+	rawValue := Instance().lookupRawPropertyIn(key, sources)
+	if !rawValue.Present() {
+		return false
+	}
+
+	value := ResolveRequiredPlaceholders(rawValue.Value())
+	converted := convertAsType(value, targetValue.Type())
+	refl.Settable(targetValue).Set(reflect.ValueOf(converted))
+	return true
+}
+
+func bindConfigurationMap(key string, targetValue reflect.Value, sources []PropertySource) bool {
+	if bindDirectProperty(key, targetValue, sources) {
+		return true
+	}
+
+	mapType := targetValue.Type()
+	if mapType.Key().Kind() != reflect.String {
+		return false
+	}
+
+	keys := discoverMapKeys(key, sources)
+	if len(keys) == 0 {
+		return false
+	}
+
+	targetValue = refl.Settable(targetValue)
+	if targetValue.IsNil() {
+		targetValue.Set(reflect.MakeMap(mapType))
+	}
+
+	for _, name := range keys {
+		mapKey := reflect.ValueOf(name).Convert(mapType.Key())
+		element := reflect.New(mapType.Elem()).Elem()
+
+		existing := targetValue.MapIndex(mapKey)
+		if existing.IsValid() {
+			element.Set(existing)
+		}
+
+		if bindConfigurationElement(key+"."+name, element, sources) {
+			targetValue.SetMapIndex(mapKey, element)
+		}
+	}
+
+	return true
+}
+
+func discoverMapKeys(key string, sources []PropertySource) []string {
+	prefix := key + "."
+	keys := make(map[string]struct{})
+
+	for _, source := range sources {
+		for name := range source.Properties() {
+			if strings.HasPrefix(name, prefix) {
+				suffix := strings.TrimPrefix(name, prefix)
+				mapKey, _, _ := strings.Cut(suffix, ".")
+				if mapKey != "" {
+					keys[mapKey] = struct{}{}
+				}
+			}
+		}
+	}
+
+	result := make([]string, 0, len(keys))
+	for name := range keys {
+		result = append(result, name)
+	}
+
+	slices.Sort(result)
+	return result
+}
+
+func bindConfigurationSlice(key string, targetValue reflect.Value, sources []PropertySource) bool {
+	sliceType := targetValue.Type()
+	for _, source := range sources {
+		if source.HasProperty(key) {
+			if strings.TrimSpace(source.Property(key)) == "[]" {
+				refl.Settable(targetValue).Set(reflect.MakeSlice(sliceType, 0, 0))
+				return true
+			}
+
+			return bindDirectProperty(key, targetValue, []PropertySource{source})
+		}
+
+		indices := discoverSliceIndices(key, source)
+		if len(indices) == 0 {
+			continue
+		}
+
+		result := reflect.MakeSlice(sliceType, len(indices), len(indices))
+		for i, index := range indices {
+			lang.Assert(index == i, "Non-contiguous slice indices for property %s", key)
+
+			elementKey := fmt.Sprintf("%s[%d]", key, index)
+			lang.Assert(bindConfigurationElement(elementKey, result.Index(i), []PropertySource{source}), "Cannot bind configuration element %s", elementKey)
+		}
+
+		refl.Settable(targetValue).Set(result)
+		return true
+	}
+
+	return false
+}
+
+func discoverSliceIndices(key string, source PropertySource) []int {
+	prefix := key + "["
+	indices := make(map[int]struct{})
+
+	for name := range source.Properties() {
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+
+		suffix := strings.TrimPrefix(name, prefix)
+		indexValue, remainder, found := strings.Cut(suffix, "]")
+		if !found {
+			continue
+		}
+
+		if remainder != "" && !strings.HasPrefix(remainder, ".") {
+			continue
+		}
+
+		index, e := strconv.Atoi(indexValue)
+		lang.Assert(e == nil && index >= 0, "Invalid slice index in property %s", name)
+
+		indices[index] = struct{}{}
+	}
+
+	result := make([]int, 0, len(indices))
+	for index := range indices {
+		result = append(result, index)
+	}
+
+	slices.Sort(result)
+	return result
+}
+
+func bindConfigurationElement(key string, targetValue reflect.Value, sources []PropertySource) bool {
+	if bindDirectProperty(key, targetValue, sources) {
+		return true
+	}
+
+	switch targetValue.Kind() {
+	case reflect.Struct:
+		bindConfigurationProperties(key, targetValue, sources)
+		return true
+
+	case reflect.Pointer:
+		if targetValue.Type().Elem().Kind() != reflect.Struct {
+			return false
+		}
+		if targetValue.IsNil() {
+			targetValue.Set(reflect.New(targetValue.Type().Elem()))
+		}
+		bindConfigurationProperties(key, targetValue.Elem(), sources)
+		return true
+
+	default:
+		return false
+	}
 }
 
 // Binds properties to the target struct using field tags.
