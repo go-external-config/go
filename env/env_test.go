@@ -1,6 +1,7 @@
 package env_test
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -477,43 +478,423 @@ func Test_Env_ConfigurationPropertiesSparseSlice(t *testing.T) {
 	})
 }
 
-func Test_Env_ConfigurationPropertiesNestedStruct(t *testing.T) {
-	env.RegisterPropertySource(env.NewYamlPropertySource("nested-struct", `
-nestedStruct:
-  host: remotehost
-  client:
-    host: remotehost
-    port: 9011
-  pointer:
-    host: remotehost
-    port: 9012
-  nilPointer:
-    host: remotehost
-    port: 9013
-`))
+func Test_Env_ConfigurationPropertiesNestedStruct(test *testing.T) {
+	type Server struct {
+		host string
+		Port int
+	}
 
-	type Client struct {
+	type Config struct {
+		Server Server
+	}
+
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("nestedStruct", map[string]string{
+		"test.nestedStruct.server.host": "localhost",
+		"test.nestedStruct.server.port": "8080",
+	}))
+
+	config := env.ConfigurationProperties("test.nestedStruct", &Config{})
+
+	require.Equal(test, "localhost", config.Server.host)
+	require.Equal(test, 8080, config.Server.Port)
+}
+
+func Test_Env_ConfigurationPropertiesNestedPointer(test *testing.T) {
+	type Server struct {
 		host string
 		port int
 	}
 
-	pointer := &Client{host: "localhost", port: 8080}
-
-	config := struct {
-		host       string
-		client     Client
-		pointer    *Client
-		nilPointer *Client
-	}{
-		client:  Client{host: "localhost", port: 8080},
-		pointer: pointer,
+	type Config struct {
+		server *Server
 	}
 
-	env.ConfigurationProperties("nestedStruct", &config)
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("nestedPointer", map[string]string{
+		"test.nestedPointer.server.host": "localhost",
+		"test.nestedPointer.server.port": "8080",
+	}))
 
-	require.Equal(t, "remotehost", config.host)
-	require.Equal(t, Client{host: "localhost", port: 8080}, config.client)
-	require.Equal(t, &Client{host: "localhost", port: 8080}, config.pointer)
-	require.Same(t, pointer, config.pointer)
-	require.Nil(t, config.nilPointer)
+	config := env.ConfigurationProperties("test.nestedPointer", &Config{})
+
+	require.NotNil(test, config.server)
+	require.Equal(test, "localhost", config.server.host)
+	require.Equal(test, 8080, config.server.port)
+}
+
+func Test_Env_ConfigurationPropertiesNestedPointerDefaults(test *testing.T) {
+	type Server struct {
+		host string
+		port int
+	}
+
+	type Config struct {
+		server *Server
+	}
+
+	server := &Server{host: "localhost", port: 8080}
+
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("nestedPointerDefaults", map[string]string{
+		"test.nestedPointerDefaults.server.port": "9090",
+	}))
+
+	config := env.ConfigurationProperties("test.nestedPointerDefaults", &Config{server: server})
+
+	require.Same(test, server, config.server)
+	require.Equal(test, "localhost", config.server.host)
+	require.Equal(test, 9090, config.server.port)
+}
+
+func Test_Env_ConfigurationPropertiesUnspecifiedNestedProperties(test *testing.T) {
+	type Server struct {
+		host string
+		port int
+	}
+
+	type Config struct {
+		primary   Server
+		secondary *Server
+		backup    *Server
+	}
+
+	secondary := &Server{host: "secondary", port: 8081}
+
+	config := &Config{
+		primary:   Server{host: "primary", port: 8080},
+		secondary: secondary,
+	}
+
+	env.ConfigurationProperties("test.unspecifiedNestedProperties", config)
+
+	require.Equal(test, Server{host: "primary", port: 8080}, config.primary)
+	require.Same(test, secondary, config.secondary)
+	require.Equal(test, Server{host: "secondary", port: 8081}, *config.secondary)
+	require.Nil(test, config.backup)
+}
+
+func Test_Env_ConfigurationPropertiesUnknownNestedProperties(test *testing.T) {
+	type Server struct {
+		host string
+		port int
+	}
+
+	type Config struct {
+		server *Server
+	}
+
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("unknownNestedProperties", map[string]string{
+		"test.unknownNestedProperties.server.unknown": "value",
+	}))
+
+	config := env.ConfigurationProperties("test.unknownNestedProperties", &Config{})
+
+	require.Nil(test, config.server)
+}
+
+func Test_Env_ConfigurationPropertiesRecursiveStruct(test *testing.T) {
+	type Node struct {
+		name string
+		next *Node
+	}
+
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("recursiveStruct", map[string]string{
+		"test.recursiveStruct.name":           "first",
+		"test.recursiveStruct.next.name":      "second",
+		"test.recursiveStruct.next.next.name": "third",
+	}))
+
+	node := env.ConfigurationProperties("test.recursiveStruct", &Node{})
+
+	require.Equal(test, "first", node.name)
+	require.NotNil(test, node.next)
+	require.Equal(test, "second", node.next.name)
+	require.NotNil(test, node.next.next)
+	require.Equal(test, "third", node.next.next.name)
+	require.Nil(test, node.next.next.next)
+}
+
+func Test_Env_ConfigurationPropertiesCircularReference(test *testing.T) {
+	type Node struct {
+		name string
+		next *Node
+	}
+
+	node := &Node{name: "original"}
+	node.next = node
+
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("circularReference", map[string]string{
+		"test.circularReference.name": "updated",
+	}))
+
+	env.ConfigurationProperties("test.circularReference", node)
+
+	require.Equal(test, "updated", node.name)
+	require.Same(test, node, node.next)
+}
+
+func Test_Env_ConfigurationPropertiesNestedCollections(test *testing.T) {
+	type Server struct {
+		host string
+		port int
+	}
+
+	type Network struct {
+		profiles []string
+		servers  map[string]*Server
+	}
+
+	type Config struct {
+		network *Network
+	}
+
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("nestedCollections", map[string]string{
+		"test.nestedCollections.network.profiles[0]":          "prod",
+		"test.nestedCollections.network.profiles[1]":          "live",
+		"test.nestedCollections.network.servers.primary.host": "localhost",
+		"test.nestedCollections.network.servers.primary.port": "8080",
+		"test.nestedCollections.network.servers.backup.host":  "remotehost",
+		"test.nestedCollections.network.servers.backup.port":  "9090",
+	}))
+
+	config := env.ConfigurationProperties("test.nestedCollections", &Config{})
+
+	require.NotNil(test, config.network)
+	require.Equal(test, []string{"prod", "live"}, config.network.profiles)
+	require.Len(test, config.network.servers, 2)
+	require.Equal(test, &Server{host: "localhost", port: 8080}, config.network.servers["primary"])
+	require.Equal(test, &Server{host: "remotehost", port: 9090}, config.network.servers["backup"])
+}
+
+func Test_Env_ConfigurationPropertiesNestedCollectionElements(test *testing.T) {
+	type Endpoint struct {
+		host string
+		port int
+	}
+
+	type Server struct {
+		endpoint *Endpoint
+	}
+
+	type Config struct {
+		servers map[string]*Server
+		clients []*Server
+	}
+
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("nestedCollectionElements", map[string]string{
+		"test.nestedCollectionElements.servers.primary.endpoint.host": "localhost",
+		"test.nestedCollectionElements.servers.primary.endpoint.port": "8080",
+		"test.nestedCollectionElements.clients[0].endpoint.host":      "remotehost",
+		"test.nestedCollectionElements.clients[0].endpoint.port":      "9090",
+	}))
+
+	config := env.ConfigurationProperties("test.nestedCollectionElements", &Config{})
+
+	require.Len(test, config.servers, 1)
+	require.Len(test, config.clients, 1)
+	require.Equal(test, &Server{endpoint: &Endpoint{host: "localhost", port: 8080}}, config.servers["primary"])
+	require.Equal(test, &Server{endpoint: &Endpoint{host: "remotehost", port: 9090}}, config.clients[0])
+}
+
+func Test_Env_ConfigurationPropertiesNestedExpressions(test *testing.T) {
+	type Server struct {
+		host       string
+		bufferSize int
+	}
+
+	type Config struct {
+		server *Server
+	}
+
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("nestedExpressions", map[string]string{
+		"test.nestedExpressions.host":              "localhost",
+		"test.nestedExpressions.server.host":       "${test.nestedExpressions.host}",
+		"test.nestedExpressions.server.bufferSize": "#{16 * 1024 * 1024}",
+	}))
+
+	config := env.ConfigurationProperties("test.nestedExpressions", &Config{})
+
+	require.NotNil(test, config.server)
+	require.Equal(test, "localhost", config.server.host)
+	require.Equal(test, 16*1024*1024, config.server.bufferSize)
+}
+
+func Test_Env_ConfigurationProperties_Interface(test *testing.T) {
+	type Server struct {
+		host string
+		port int
+	}
+
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("interface-binding", map[string]string{
+		"interfaceBinding.Primary.host":   "localhost",
+		"interfaceBinding.Primary.port":   "8080",
+		"interfaceBinding.secondary.host": "remotehost",
+		"interfaceBinding.secondary.port": "9090",
+	}))
+
+	primary := &Server{}
+	secondary := &Server{}
+
+	config := struct {
+		Primary   any
+		secondary any
+	}{
+		Primary:   primary,
+		secondary: secondary,
+	}
+
+	env.ConfigurationProperties("interfaceBinding", &config)
+
+	require.Same(test, primary, config.Primary)
+	require.Same(test, secondary, config.secondary)
+	require.Equal(test, &Server{host: "localhost", port: 8080}, primary)
+	require.Equal(test, &Server{host: "remotehost", port: 9090}, secondary)
+}
+
+func Test_Env_ConfigurationProperties_InterfaceDefaults(test *testing.T) {
+	type Server struct {
+		host string
+		port int
+	}
+
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("interface-defaults", map[string]string{
+		"interfaceDefaults.server.port": "9090",
+	}))
+
+	server := &Server{host: "localhost", port: 8080}
+
+	config := struct {
+		server any
+	}{
+		server: server,
+	}
+
+	env.ConfigurationProperties("interfaceDefaults", &config)
+
+	require.Same(test, server, config.server)
+	require.Equal(test, "localhost", server.host)
+	require.Equal(test, 9090, server.port)
+}
+
+func Test_Env_ConfigurationProperties_NilInterface(test *testing.T) {
+	type Server struct {
+		host string
+		port int
+	}
+
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("nil-interface", map[string]string{
+		"nilInterface.primary.host":   "localhost",
+		"nilInterface.secondary.host": "remotehost",
+	}))
+
+	var server *Server
+
+	config := struct {
+		primary   any
+		secondary any
+	}{
+		secondary: server,
+	}
+
+	env.ConfigurationProperties("nilInterface", &config)
+
+	require.Nil(test, config.primary)
+	require.IsType(test, (*Server)(nil), config.secondary)
+	require.Nil(test, config.secondary)
+}
+
+func Test_Env_ConfigurationProperties_UnsupportedInterfaceContents(test *testing.T) {
+	type Server struct {
+		host string
+		port int
+	}
+
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("unsupported-interface", map[string]string{
+		"unsupportedInterface.server.port":   "9090",
+		"unsupportedInterface.scalar.value":  "200",
+		"unsupportedInterface.labels.Live":   "updated",
+		"unsupportedInterface.names[0]":      "updated",
+		"unsupportedInterface.pointer.value": "200",
+	}))
+
+	value := 100
+
+	config := struct {
+		server  any
+		scalar  any
+		labels  any
+		names   any
+		pointer any
+	}{
+		server:  Server{host: "localhost", port: 8080},
+		scalar:  100,
+		labels:  map[string]string{"Live": "original"},
+		names:   []string{"original"},
+		pointer: &value,
+	}
+
+	env.ConfigurationProperties("unsupportedInterface", &config)
+
+	require.Equal(test, Server{host: "localhost", port: 8080}, config.server)
+	require.Equal(test, 100, config.scalar)
+	require.Equal(test, map[string]string{"Live": "original"}, config.labels)
+	require.Equal(test, []string{"original"}, config.names)
+	require.Same(test, &value, config.pointer)
+	require.Equal(test, 100, value)
+}
+
+func Test_Env_ConfigurationProperties_NestedInterfaces(test *testing.T) {
+	type Endpoint struct {
+		host string
+		port int
+	}
+
+	type Server struct {
+		endpoint any
+	}
+
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("nested-interfaces", map[string]string{
+		"nestedInterfaces.server.endpoint.host": "localhost",
+		"nestedInterfaces.server.endpoint.port": "8080",
+	}))
+
+	endpoint := &Endpoint{}
+	server := &Server{endpoint: endpoint}
+
+	config := struct {
+		server any
+	}{
+		server: server,
+	}
+
+	env.ConfigurationProperties("nestedInterfaces", &config)
+
+	require.Same(test, server, config.server)
+	require.Same(test, endpoint, server.endpoint)
+	require.Equal(test, &Endpoint{host: "localhost", port: 8080}, endpoint)
+}
+
+func Test_Env_ConfigurationProperties_HttpClient(test *testing.T) {
+	env.RegisterPropertySource(env.NewYamlPropertySource("http-client", `
+httpClientBinding:
+  timeout: '#{30 * time.Second}'
+  transport:
+    maxIdleConns: 100
+    maxIdleConnsPerHost: 10
+    idleConnTimeout: '#{90 * time.Second}'
+
+componentBinding:
+  httpClient:
+    timeout: '#{120 * time.Second}'
+    transport:
+      maxIdleConnsPerHost: 50
+`))
+
+	transport := &http.Transport{}
+
+	client := env.ConfigurationProperties("componentBinding.httpClient", env.ConfigurationProperties("httpClientBinding", &http.Client{Transport: transport}))
+
+	require.Same(test, transport, client.Transport)
+	require.Equal(test, 120*time.Second, client.Timeout)
+	require.Equal(test, 100, transport.MaxIdleConns)
+	require.Equal(test, 50, transport.MaxIdleConnsPerHost)
+	require.Equal(test, 90*time.Second, transport.IdleConnTimeout)
 }

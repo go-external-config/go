@@ -47,22 +47,28 @@ func ConfigurationProperties[T any](prefix string, target *T) *T {
 	return target
 }
 
-func bindConfigurationProperties(prefix string, targetValue reflect.Value, sources []PropertySource) {
+func bindConfigurationProperties(prefix string, targetValue reflect.Value, sources []PropertySource) bool {
 	targetType := targetValue.Type()
+	bound := false
 
 	for i := 0; i < targetType.NumField(); i++ {
 		field := targetType.Field(i)
 		fieldValue := targetValue.Field(i)
 
 		if bindConfigurationProperty(prefix+"."+field.Name, fieldValue, sources) {
+			bound = true
 			continue
 		}
 
 		if unicode.IsUpper(rune(field.Name[0])) {
 			decapitalizedName := strings.ToLower(field.Name[:1]) + field.Name[1:]
-			bindConfigurationProperty(prefix+"."+decapitalizedName, fieldValue, sources)
+			if bindConfigurationProperty(prefix+"."+decapitalizedName, fieldValue, sources) {
+				bound = true
+			}
 		}
 	}
+
+	return bound
 }
 
 func bindConfigurationProperty(key string, targetValue reflect.Value, sources []PropertySource) bool {
@@ -71,6 +77,8 @@ func bindConfigurationProperty(key string, targetValue reflect.Value, sources []
 		return bindConfigurationMap(key, targetValue, sources)
 	case reflect.Slice:
 		return bindConfigurationSlice(key, targetValue, sources)
+	case reflect.Struct, reflect.Pointer, reflect.Interface:
+		return bindConfigurationElement(key, targetValue, sources)
 	default:
 		return bindDirectProperty(key, targetValue, sources)
 	}
@@ -223,22 +231,50 @@ func bindConfigurationElement(key string, targetValue reflect.Value, sources []P
 
 	switch targetValue.Kind() {
 	case reflect.Struct:
-		bindConfigurationProperties(key, targetValue, sources)
-		return true
-
-	case reflect.Pointer:
-		if targetValue.Type().Elem().Kind() != reflect.Struct {
+		if !hasNestedProperties(key, sources) {
 			return false
 		}
-		if targetValue.IsNil() {
-			targetValue.Set(reflect.New(targetValue.Type().Elem()))
+		return bindConfigurationProperties(key, targetValue, sources)
+
+	case reflect.Pointer:
+		if targetValue.Type().Elem().Kind() != reflect.Struct || !hasNestedProperties(key, sources) {
+			return false
 		}
-		bindConfigurationProperties(key, targetValue.Elem(), sources)
+		if !targetValue.IsNil() {
+			return bindConfigurationProperties(key, targetValue.Elem(), sources)
+		}
+		element := reflect.New(targetValue.Type().Elem())
+		if !bindConfigurationProperties(key, element.Elem(), sources) {
+			return false
+		}
+		refl.Settable(targetValue).Set(element)
 		return true
+
+	case reflect.Interface:
+		if targetValue.IsNil() || !hasNestedProperties(key, sources) {
+			return false
+		}
+		element := targetValue.Elem()
+		if element.Kind() != reflect.Pointer || element.IsNil() || element.Type().Elem().Kind() != reflect.Struct {
+			return false
+		}
+		return bindConfigurationElement(key, element, sources)
 
 	default:
 		return false
 	}
+}
+
+func hasNestedProperties(key string, sources []PropertySource) bool {
+	prefix := key + "."
+	for _, source := range sources {
+		for name := range source.Properties() {
+			if strings.HasPrefix(name, prefix) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Binds properties to the target struct using field tags.

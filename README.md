@@ -220,7 +220,7 @@ To convert a property name in the canonical-form to an environment variable name
 
 For example, the configuration property `main.log-startup-info` would be an environment variable named `MAIN_LOGSTARTUPINFO`.
 
-Environment variables can also be used when binding to object lists. To bind to a `List`, the element number should be surrounded with underscores in the variable name.
+Environment variables can also be used when binding to object lists. To bind to a slice element, its index should be surrounded with underscores in the environment variable name.
 
 For example, the configuration property `my.service[0].other` would use an environment variable named `MY_SERVICE_0_OTHER`.
 
@@ -392,7 +392,18 @@ my.servers[0]=dev.example.com
 my.servers[1]=another.example.com
 ```
 
-An explicitly empty YAML list (`my.servers: []`) is represented as `my.servers=[]`.
+An empty YAML list is represented as a property with the value `[]`:
+
+```yaml
+my:
+  servers: []
+```
+
+```properties
+my.servers=[]
+```
+
+This allows an explicitly empty list to override a list defined in a lower-priority property source.
 
 ## Configuration Properties
 
@@ -413,16 +424,22 @@ env.ConfigurationProperties("db", &db)
 
 Property values are automatically converted to the corresponding Go field types during binding. In this example, `Port` is converted to an `int`, while the remaining fields are populated as strings. The same automatic type conversion applies when resolving individual properties using `env.Value[T]()`. 
 
-Configuration properties are bound to immediate struct fields, including unexported fields. Nested structs are not bound recursively and require explicit binding with their respective prefixes.
+Both exported and unexported struct fields are supported. For exported fields, the original field name is tried first, followed by its decapitalized form. For example, the `Host` field is bound using `db.Host` or `db.host`, in that order.
 
-> Host value will be looked-up in `db.Host` and `db.host` properties
+Configuration properties are bound recursively, including nested structs, pointers to structs, interface fields containing pointers to structs, maps with string keys, and slices.
+
+Interface fields are traversed recursively when they contain a non-nil pointer to a struct. Binding is performed against the concrete struct without replacing the existing object. Nil interfaces, interfaces containing typed nil pointers, and interfaces containing other types of values are not traversed recursively. The concrete implementation must be provided by the application.
+
+Recursive binding is driven by the configuration hierarchy rather than by the structure of the target object. Nested structs are traversed only when corresponding hierarchical properties exist.
+
+Existing values are preserved when no corresponding configuration properties are defined. During hierarchical binding, existing pointers to structs retain their identity, while nil pointers to structs are initialized only when at least one corresponding property is successfully bound.
+
+Property placeholders (`${...}`) and expressions (`#{...}`) are resolved before property values are converted to their target types.
 
 Example of initializing `http.Client` and `redis.Client` with shared default properties and overrides for the specific `component`:
 
 ```go
-var httpClient *http.Client = env.ConfigurationProperties("component.httpClient", env.ConfigurationProperties("httpClient", &http.Client{
-	Transport: env.ConfigurationProperties("component.httpClient.transport", env.ConfigurationProperties("httpClient.transport", &http.Transport{}))}))
-
+var httpClient *http.Client = env.ConfigurationProperties("component.httpClient", env.ConfigurationProperties("httpClient", &http.Client{Transport: &http.Transport{}}))
 var redisClient *redis.Client = redis.NewClient(env.ConfigurationProperties("component.redis", env.ConfigurationProperties("redis", &redis.Options{})))
 ```
 
@@ -447,6 +464,8 @@ redis:
 component:
   httpClient:
     timeout: '#{120 * time.Second}'
+    transport:
+      maxIdleConnsPerHost: 50
   redis:
     poolSize: 50
     readTimeout: '#{10 * time.Second}'
@@ -454,50 +473,74 @@ component:
   ...
 ```
 
-The resulting clients inherit the shared configuration, with component-specific properties taking precedence. For example, `component.redis.poolSize` overrides `redis.poolSize`, while `redis.minIdleConns` retains its original value.
+The resulting clients inherit the shared configuration, with component-specific properties taking precedence.
+
+Although `http.Client.Transport` is declared as the `http.RoundTripper` interface, configuration properties are bound directly to the existing `http.Transport` instance. The `component.httpClient.transport.maxIdleConnsPerHost` property overrides the shared value, while `maxIdleConns` and `idleConnTimeout` retain their original values.
+
+Similarly, `component.redis.poolSize` overrides `redis.poolSize`, while `redis.minIdleConns` retains its original value.
 
 ### Binding Collections
 
-`env.ConfigurationProperties()` supports slices and maps with string keys. Collection elements can be scalar values, structs, or pointers to structs.
+Configuration properties can be bound to maps with string keys and slices. Collection elements can be scalar values, structs, or pointers to structs.
 
-```go
-type Server struct {
-	Host string
-	Port int
-}
-
-var config struct {
-	Servers map[string]*Server
-	Profiles []string
-}
-
-env.ConfigurationProperties("app", &config)
-```
+For example, consider the following configuration:
 
 ```yaml
 app:
-  servers:
-    primary:
-      host: localhost
-      port: 8080
-    secondary:
-      host: remotehost
-      port: 8081
+  network:
+    timeout: '#{5 * time.Second}'
+    servers:
+      primary:
+        host: localhost
+        port: 8080
+      backup:
+        host: remotehost
+        port: 9090
   profiles:
     - prod
     - live
 ```
 
-#### Merging Collections
+The configuration can be bound to the following Go structs:
 
-When collections are configured in multiple property sources:
+```go
+type Server struct {
+	host string
+	port int
+}
 
-- Maps are merged across property sources. Individual entries and their fields can be overridden by higher-priority sources.
-- Slices are replaced entirely by the highest-priority source defining the slice. An explicitly empty slice (`[]`) clears existing values.
-- Unspecified collections retain their programmatically initialized values.
-- Existing map entries and their unspecified fields are preserved.
+type Network struct {
+	timeout time.Duration
+	servers map[string]*Server
+}
 
-Slice indices must be contiguous and start at zero. Property placeholders and expressions are resolved against the entire Environment.
+var config struct {
+	network  *Network
+	profiles []string
+}
+
+env.ConfigurationProperties("app", &config)
+```
+
+#### Merging and Overriding Collections
+
+Maps and slices follow different overriding rules:
+
+- Hierarchically defined maps are merged across property sources and with existing map entries. Higher-priority properties override individual map entries or fields within map elements. Entries and fields without corresponding configuration properties retain their existing values.
+- Slices are replaced entirely by the highest-priority property source defining the slice. Elements and their fields are not merged with lower-priority sources.
+- An explicitly empty slice (`[]`) overrides previously defined slice values.
+- Existing collection values are preserved when no corresponding configuration properties are defined.
+- Slice indices must be contiguous and start at zero.
+
+These rules also apply to collections within nested structs.
+
+#### Hierarchical Property Discovery
+
+Hierarchical binding relies on property sources that expose their property keys through `PropertySource.Properties()`.
+
+Non-enumerable property sources can still provide individual property values. However, they cannot independently establish a configuration hierarchy or discover map keys and slice indices.
+
+Hierarchical binding is supported by `env.ConfigurationProperties()`. The `env.Value[T]()` and `env.BindProperties()` functions resolve individual properties and expressions without assembling hierarchical collections.
 
 ## Profiles
 
@@ -524,7 +567,7 @@ profiles.include=kubernetes
 
 Unlike `profiles.active`, `profiles.include` values from configuration files are cumulative. Included profiles are added after the active profiles and follow the same last-wins ordering used for profile-specific configuration files.
 
-Included profiles are added after the active profiles and therefore follow the same last-wins ordering used for profile-specific configuration files. For example:
+For example:
 
 ```properties
 profiles.active=prod
