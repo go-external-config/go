@@ -41,9 +41,23 @@ func ResolveRequiredPlaceholders(expression string) any {
 	return Instance().resolveRequiredPlaceholders(expression)
 }
 
-// Binds properties with the given prefix to the target struct using field names
-func ConfigurationProperties[T any](prefix string, target *T) *T {
-	bindConfigurationProperties(prefix, reflect.ValueOf(target).Elem(), Instance().propertySources())
+// Binds properties to the target struct using field names.
+// Prefixes are processed sequentially, with later prefixes overriding earlier ones.
+func ConfigurationProperties[T any](target *T, prefixes ...string) *T {
+	BindConfigurationPropertiesAny(target, prefixes...)
+	return target
+}
+
+// Binds properties to the target struct using field names.
+// Prefixes are processed sequentially, with later prefixes overriding earlier ones.
+func BindConfigurationPropertiesAny(target any, prefixes ...string) any {
+	targetValue := reflect.ValueOf(target).Elem()
+	sources := Instance().propertySources()
+
+	for _, prefix := range prefixes {
+		bindConfigurationProperties(prefix, targetValue, sources)
+	}
+
 	return target
 }
 

@@ -59,7 +59,7 @@ func Test_Env_ConfigurationProperties(t *testing.T) {
 		port3 Port
 	}
 
-	actual := env.ConfigurationProperties("configuration.db", &db)
+	actual := env.ConfigurationProperties(&db, "configuration.db")
 
 	require.Same(t, &db, actual)
 	require.Equal(t, "localhost", db.Host)
@@ -134,7 +134,7 @@ mapScalars:
 		limits map[string]int
 	}
 
-	env.ConfigurationProperties("mapScalars", &config)
+	env.ConfigurationProperties(&config, "mapScalars")
 
 	require.Equal(t, map[string]string{"Live": "realtime", "Meta": "metadata"}, config.labels)
 	require.Equal(t, map[string]int{"Live": 100, "Meta": 10}, config.limits)
@@ -166,7 +166,7 @@ mapStructs:
 		pointers map[string]*MessageType
 	}
 
-	env.ConfigurationProperties("mapStructs", &config)
+	env.ConfigurationProperties(&config, "mapStructs")
 
 	require.Equal(t, map[string]MessageType{
 		"Live": {queueSize: 100, messageTimeout: time.Second},
@@ -209,7 +209,7 @@ mapMerge:
 		messageTypes map[string]*MessageType
 	}
 
-	env.ConfigurationProperties("mapMerge", &config)
+	env.ConfigurationProperties(&config, "mapMerge")
 
 	require.Equal(t, map[string]*MessageType{
 		"Live": {queueSize: 100, messageTimeout: time.Second},
@@ -254,7 +254,7 @@ mapDefaults:
 		},
 	}
 
-	env.ConfigurationProperties("mapDefaults", &config)
+	env.ConfigurationProperties(&config, "mapDefaults")
 
 	require.Equal(t, map[string]int{"Live": 200, "Meta": 10}, config.limits)
 
@@ -293,7 +293,7 @@ sliceScalars:
 		durations []time.Duration
 	}
 
-	env.ConfigurationProperties("sliceScalars", &config)
+	env.ConfigurationProperties(&config, "sliceScalars")
 
 	require.Equal(t, []string{"Live", "Arch", "Meta"}, config.names)
 	require.Equal(t, []int{9011, 9012, 9013}, config.ports)
@@ -325,7 +325,7 @@ sliceStructs:
 		pointers []*Client
 	}
 
-	env.ConfigurationProperties("sliceStructs", &config)
+	env.ConfigurationProperties(&config, "sliceStructs")
 
 	require.Equal(t, []Client{
 		{host: "localhost", port: 9011},
@@ -371,7 +371,7 @@ sliceReplacement:
 		clients []Client
 	}
 
-	env.ConfigurationProperties("sliceReplacement", &config)
+	env.ConfigurationProperties(&config, "sliceReplacement")
 
 	require.Equal(t, []string{"Meta"}, config.names)
 	require.Equal(t, []Client{{port: 9010}}, config.clients)
@@ -399,7 +399,7 @@ directSlice:
 		ports []int
 	}
 
-	env.ConfigurationProperties("directSlice", &config)
+	env.ConfigurationProperties(&config, "directSlice")
 
 	require.Equal(t, []string{"Meta", "Arch"}, config.names)
 	require.Equal(t, []int{9013, 9014}, config.ports)
@@ -429,7 +429,7 @@ emptySlice:
 		names: []string{"Meta"},
 	}
 
-	env.ConfigurationProperties("emptySlice", &config)
+	env.ConfigurationProperties(&config, "emptySlice")
 
 	require.Equal(t, []string{}, config.names)
 	require.Equal(t, []int{}, config.ports)
@@ -454,7 +454,7 @@ collectionDefaults:
 		limits:     map[string]int{"Live": 100},
 	}
 
-	env.ConfigurationProperties("collectionDefaults", &config)
+	env.ConfigurationProperties(&config, "collectionDefaults")
 
 	require.Equal(t, []string{"Meta"}, config.configured)
 	require.Equal(t, []string{"Live", "Arch"}, config.names)
@@ -474,7 +474,7 @@ func Test_Env_ConfigurationPropertiesSparseSlice(t *testing.T) {
 	}
 
 	require.Panics(t, func() {
-		env.ConfigurationProperties("sparseSlice", &config)
+		env.ConfigurationProperties(&config, "sparseSlice")
 	})
 }
 
@@ -493,7 +493,7 @@ func Test_Env_ConfigurationPropertiesNestedStruct(test *testing.T) {
 		"test.nestedStruct.server.port": "8080",
 	}))
 
-	config := env.ConfigurationProperties("test.nestedStruct", &Config{})
+	config := env.ConfigurationProperties(&Config{}, "test.nestedStruct")
 
 	require.Equal(test, "localhost", config.Server.host)
 	require.Equal(test, 8080, config.Server.Port)
@@ -514,7 +514,7 @@ func Test_Env_ConfigurationPropertiesNestedPointer(test *testing.T) {
 		"test.nestedPointer.server.port": "8080",
 	}))
 
-	config := env.ConfigurationProperties("test.nestedPointer", &Config{})
+	config := env.ConfigurationProperties(&Config{}, "test.nestedPointer")
 
 	require.NotNil(test, config.server)
 	require.Equal(test, "localhost", config.server.host)
@@ -537,7 +537,7 @@ func Test_Env_ConfigurationPropertiesNestedPointerDefaults(test *testing.T) {
 		"test.nestedPointerDefaults.server.port": "9090",
 	}))
 
-	config := env.ConfigurationProperties("test.nestedPointerDefaults", &Config{server: server})
+	config := env.ConfigurationProperties(&Config{server: server}, "test.nestedPointerDefaults")
 
 	require.Same(test, server, config.server)
 	require.Equal(test, "localhost", config.server.host)
@@ -563,7 +563,7 @@ func Test_Env_ConfigurationPropertiesUnspecifiedNestedProperties(test *testing.T
 		secondary: secondary,
 	}
 
-	env.ConfigurationProperties("test.unspecifiedNestedProperties", config)
+	env.ConfigurationProperties(config, "test.unspecifiedNestedProperties")
 
 	require.Equal(test, Server{host: "primary", port: 8080}, config.primary)
 	require.Same(test, secondary, config.secondary)
@@ -585,7 +585,7 @@ func Test_Env_ConfigurationPropertiesUnknownNestedProperties(test *testing.T) {
 		"test.unknownNestedProperties.server.unknown": "value",
 	}))
 
-	config := env.ConfigurationProperties("test.unknownNestedProperties", &Config{})
+	config := env.ConfigurationProperties(&Config{}, "test.unknownNestedProperties")
 
 	require.Nil(test, config.server)
 }
@@ -602,7 +602,7 @@ func Test_Env_ConfigurationPropertiesRecursiveStruct(test *testing.T) {
 		"test.recursiveStruct.next.next.name": "third",
 	}))
 
-	node := env.ConfigurationProperties("test.recursiveStruct", &Node{})
+	node := env.ConfigurationProperties(&Node{}, "test.recursiveStruct")
 
 	require.Equal(test, "first", node.name)
 	require.NotNil(test, node.next)
@@ -625,7 +625,7 @@ func Test_Env_ConfigurationPropertiesCircularReference(test *testing.T) {
 		"test.circularReference.name": "updated",
 	}))
 
-	env.ConfigurationProperties("test.circularReference", node)
+	env.ConfigurationProperties(node, "test.circularReference")
 
 	require.Equal(test, "updated", node.name)
 	require.Same(test, node, node.next)
@@ -655,7 +655,7 @@ func Test_Env_ConfigurationPropertiesNestedCollections(test *testing.T) {
 		"test.nestedCollections.network.servers.backup.port":  "9090",
 	}))
 
-	config := env.ConfigurationProperties("test.nestedCollections", &Config{})
+	config := env.ConfigurationProperties(&Config{}, "test.nestedCollections")
 
 	require.NotNil(test, config.network)
 	require.Equal(test, []string{"prod", "live"}, config.network.profiles)
@@ -686,7 +686,7 @@ func Test_Env_ConfigurationPropertiesNestedCollectionElements(test *testing.T) {
 		"test.nestedCollectionElements.clients[0].endpoint.port":      "9090",
 	}))
 
-	config := env.ConfigurationProperties("test.nestedCollectionElements", &Config{})
+	config := env.ConfigurationProperties(&Config{}, "test.nestedCollectionElements")
 
 	require.Len(test, config.servers, 1)
 	require.Len(test, config.clients, 1)
@@ -710,7 +710,7 @@ func Test_Env_ConfigurationPropertiesNestedExpressions(test *testing.T) {
 		"test.nestedExpressions.server.bufferSize": "#{16 * 1024 * 1024}",
 	}))
 
-	config := env.ConfigurationProperties("test.nestedExpressions", &Config{})
+	config := env.ConfigurationProperties(&Config{}, "test.nestedExpressions")
 
 	require.NotNil(test, config.server)
 	require.Equal(test, "localhost", config.server.host)
@@ -741,7 +741,7 @@ func Test_Env_ConfigurationProperties_Interface(test *testing.T) {
 		secondary: secondary,
 	}
 
-	env.ConfigurationProperties("interfaceBinding", &config)
+	env.ConfigurationProperties(&config, "interfaceBinding")
 
 	require.Same(test, primary, config.Primary)
 	require.Same(test, secondary, config.secondary)
@@ -767,7 +767,7 @@ func Test_Env_ConfigurationProperties_InterfaceDefaults(test *testing.T) {
 		server: server,
 	}
 
-	env.ConfigurationProperties("interfaceDefaults", &config)
+	env.ConfigurationProperties(&config, "interfaceDefaults")
 
 	require.Same(test, server, config.server)
 	require.Equal(test, "localhost", server.host)
@@ -794,7 +794,7 @@ func Test_Env_ConfigurationProperties_NilInterface(test *testing.T) {
 		secondary: server,
 	}
 
-	env.ConfigurationProperties("nilInterface", &config)
+	env.ConfigurationProperties(&config, "nilInterface")
 
 	require.Nil(test, config.primary)
 	require.IsType(test, (*Server)(nil), config.secondary)
@@ -831,7 +831,7 @@ func Test_Env_ConfigurationProperties_UnsupportedInterfaceContents(test *testing
 		pointer: &value,
 	}
 
-	env.ConfigurationProperties("unsupportedInterface", &config)
+	env.ConfigurationProperties(&config, "unsupportedInterface")
 
 	require.Equal(test, Server{host: "localhost", port: 8080}, config.server)
 	require.Equal(test, 100, config.scalar)
@@ -865,7 +865,7 @@ func Test_Env_ConfigurationProperties_NestedInterfaces(test *testing.T) {
 		server: server,
 	}
 
-	env.ConfigurationProperties("nestedInterfaces", &config)
+	env.ConfigurationProperties(&config, "nestedInterfaces")
 
 	require.Same(test, server, config.server)
 	require.Same(test, endpoint, server.endpoint)
@@ -890,11 +890,83 @@ componentBinding:
 
 	transport := &http.Transport{}
 
-	client := env.ConfigurationProperties("componentBinding.httpClient", env.ConfigurationProperties("httpClientBinding", &http.Client{Transport: transport}))
+	client := env.ConfigurationProperties(&http.Client{Transport: transport}, "httpClientBinding", "componentBinding.httpClient")
 
 	require.Same(test, transport, client.Transport)
 	require.Equal(test, 120*time.Second, client.Timeout)
 	require.Equal(test, 100, transport.MaxIdleConns)
 	require.Equal(test, 50, transport.MaxIdleConnsPerHost)
 	require.Equal(test, 90*time.Second, transport.IdleConnTimeout)
+}
+
+func Test_Env_ConfigurationPropertiesMultiplePrefixes(test *testing.T) {
+	env.RegisterPropertySource(env.NewYamlPropertySource("multiple-prefixes", `
+multiplePrefixes:
+  base:
+    host: localhost
+    port: 9010
+    timeout: '#{30 * time.Second}'
+    names:
+      - Live
+      - Arch
+    limits:
+      Live: 100
+      Meta: 10
+    server:
+      host: localhost
+      port: 9011
+  override:
+    port: 9020
+    names:
+      - Meta
+    limits:
+      Meta: 20
+      Arch: 200
+    server:
+      port: 9021
+  component:
+    port: 9030
+    limits:
+      Live: 300
+`))
+
+	type Server struct {
+		host string
+		port int
+	}
+
+	var config struct {
+		host    string
+		port    int
+		timeout time.Duration
+		names   []string
+		limits  map[string]int
+		server  *Server
+	}
+
+	actual := env.ConfigurationProperties(&config, "multiplePrefixes.base", "multiplePrefixes.override", "multiplePrefixes.component")
+
+	require.Same(test, &config, actual)
+	require.Equal(test, "localhost", config.host)
+	require.Equal(test, 9030, config.port)
+	require.Equal(test, 30*time.Second, config.timeout)
+	require.Equal(test, []string{"Meta"}, config.names)
+	require.Equal(test, map[string]int{"Live": 300, "Meta": 20, "Arch": 200}, config.limits)
+	require.Equal(test, &Server{host: "localhost", port: 9021}, config.server)
+}
+
+func Test_Env_ConfigurationPropertiesWithoutPrefixes(test *testing.T) {
+	config := struct {
+		host string
+		port int
+	}{
+		host: "localhost",
+		port: 9010,
+	}
+
+	actual := env.ConfigurationProperties(&config)
+
+	require.Same(test, &config, actual)
+	require.Equal(test, "localhost", config.host)
+	require.Equal(test, 9010, config.port)
 }
