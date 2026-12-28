@@ -15,6 +15,10 @@ import (
 	"github.com/go-jang/go/util/regex"
 )
 
+const complexExpressionPattern = `\#\#\#\{(?P<complex>([^\$#]\{|[^\{])*?)\}\#\#\#`
+const expressionPattern = `\#\{(?P<expr>([^\$#]\{|[^\{])*?)\}`
+const placeholderPattern = `\$\{(?P<prop>([^\$#:]\{|[^\{\}:])*)(:(?P<defaultValue>([^\$#]\{|[^\{])*?))?\}`
+
 // See expr-lang: https://expr-lang.org/docs/language-definition
 type ExprProcessor struct {
 	regex.PatternProcessor
@@ -24,7 +28,7 @@ type ExprProcessor struct {
 
 func NewExprProcessor(strict bool) *ExprProcessor {
 	processor := ExprProcessor{
-		PatternProcessor: *regex.PatternProcessorOf(`\#\#\#\{(?P<complex>([^\$#]\{|[^\{])*?)\}\#\#\#|\#\{(?P<expr>([^\$#]\{|[^\{])*?)\}|\$\{(?P<prop>([^\$#:]\{|[^\{\}:])*)(:(?P<defaultValue>([^\$#]\{|[^\{])*?))?\}`),
+		PatternProcessor: *regex.PatternProcessorOf(complexExpressionPattern + "|" + expressionPattern + "|" + placeholderPattern),
 		context:          make(map[string]any),
 		strict:           strict}
 	processor.OverrideResolve(processor.Resolve)
