@@ -2,6 +2,7 @@ package str_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/go-external-config/go/str"
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,23 @@ func Test_Parse(t *testing.T) {
 		require.Equal(t, Port(123), str.Parse[Port](value))
 		require.Equal(t, true, str.Parse[bool]("true"))
 	})
+}
+
+func TestParseDuration(test *testing.T) {
+	require.Equal(test, 100*time.Millisecond, str.Parse[time.Duration]("100ms"))
+	require.Equal(test, 1500*time.Millisecond, str.Parse[time.Duration]("1.5s"))
+	require.Equal(test, 2*time.Hour+30*time.Minute, str.Parse[time.Duration]("2h30m"))
+	require.Equal(test, -5*time.Second, str.Parse[time.Duration]("-5s"))
+	require.Equal(test, time.Duration(0), str.Parse[time.Duration]("0"))
+
+	require.Panics(test, func() {
+		str.Parse[time.Duration]("100")
+	})
+	require.Panics(test, func() {
+		str.Parse[time.Duration]("invalid")
+	})
+
+	require.Equal(test, int64(100), str.Parse[int64]("100"))
 }
 
 func Test_ReplaceChars(t *testing.T) {

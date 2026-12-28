@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/go-errr/go/err"
@@ -18,6 +19,15 @@ func Parse[T any](value string) T {
 
 func ParseOfType(value string, t reflect.Type) any {
 	errMsg := "Failed to parse '%s' as %s\nCaused by: %s"
+
+	if t == lang.TypeOf[time.Duration]() {
+		v, e := time.ParseDuration(value)
+		if e != nil {
+			panic(err.NewNumberFormatException(fmt.Sprintf(errMsg, value, t, e)))
+		}
+		return v
+	}
+
 	switch t.Kind() {
 	case reflect.Int:
 		v, e := strconv.Atoi(value)
