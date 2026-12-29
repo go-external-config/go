@@ -1292,3 +1292,44 @@ func Test_Env_ConfigurationValidationExpressionNonBoolean(test *testing.T) {
 		env.ConfigurationProperties(&config)
 	})
 }
+
+func Test_Env_BindPropertiesValidation(test *testing.T) {
+	source := env.MapPropertySourceOfMap("bind-validation", map[string]string{
+		"bindValidation.port":    "9010",
+		"bindValidation.timeout": "5s",
+	})
+	env.RegisterPropertySource(source)
+
+	type Server struct {
+		port int `validate:"positive"`
+	}
+
+	config := struct {
+		port     int           `value:"${bindValidation.port}" validate:"min=1024,max=65535"`
+		timeout  time.Duration `value:"${bindValidation.timeout}" validate:"positive"`
+		required Server        `validate:""`
+		optional Server
+	}{
+		required: Server{port: 8080},
+	}
+
+	require.NotPanics(test, func() {
+		require.Same(test, &config, env.BindProperties(&config))
+	})
+
+	require.Equal(test, 9010, config.port)
+	require.Equal(test, 5*time.Second, config.timeout)
+
+	source.SetProperty("bindValidation.port", "0")
+
+	require.Panics(test, func() {
+		env.BindProperties(&config)
+	})
+
+	source.SetProperty("bindValidation.port", "9010")
+	config.required.port = 0
+
+	require.Panics(test, func() {
+		env.BindProperties(&config)
+	})
+}

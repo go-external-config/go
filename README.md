@@ -548,7 +548,7 @@ Hierarchical binding is supported by `env.ConfigurationProperties()`. The `env.V
 
 ### Configuration Properties Validation
 
-Configuration properties can be validated declaratively using the `validate` field tag.
+Both `env.ConfigurationProperties()` and `env.BindProperties()` support declarative validation using the `validate` field tag. Validation is performed after all configuration prefixes have been applied or all `value`-tagged fields have been populated. Validation fails on the first violated constraint.
 
 ```go
 type ConnectionConfig struct {

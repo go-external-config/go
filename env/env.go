@@ -331,7 +331,7 @@ func BindPropertiesAny(target any) any {
 		field.Value.Set(reflect.ValueOf(converted))
 	})
 
-	return target
+	return BindConfigurationPropertiesAny(target)
 }
 
 // last wins
