@@ -1,6 +1,7 @@
 package env_test
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -969,4 +970,325 @@ func Test_Env_ConfigurationPropertiesWithoutPrefixes(test *testing.T) {
 	require.Same(test, &config, actual)
 	require.Equal(test, "localhost", config.host)
 	require.Equal(test, 9010, config.port)
+}
+
+func Test_Env_ConfigurationValidationMultiplePrefixes(test *testing.T) {
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("validation-prefixes", map[string]string{
+		"validationPrefixes.base.port":     "0",
+		"validationPrefixes.override.port": "9010",
+	}))
+
+	var config struct {
+		port int `validate:"positive"`
+	}
+
+	env.ConfigurationProperties(&config, "validationPrefixes.base", "validationPrefixes.override")
+	require.Equal(test, 9010, config.port)
+}
+
+func Test_Env_ConfigurationValidationMissingField(test *testing.T) {
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("validation-missing-field", map[string]string{
+		"validationMissingField.server.port": "9010",
+	}))
+
+	type Server struct {
+		host string `validate:"notBlank"`
+		port int
+	}
+
+	var config struct {
+		server Server
+	}
+
+	require.Panics(test, func() {
+		env.ConfigurationProperties(&config, "validationMissingField")
+	})
+}
+
+func Test_Env_ConfigurationValidationExplicitTraversal(test *testing.T) {
+	type Server struct {
+		port int `validate:"positive"`
+	}
+
+	var config struct {
+		optional Server
+		required Server  `validate:""`
+		backup   *Server `validate:""`
+	}
+
+	require.Panics(test, func() {
+		env.ConfigurationProperties(&config)
+	})
+
+	config.required.port = 9010
+
+	require.NotPanics(test, func() {
+		env.ConfigurationProperties(&config)
+	})
+	require.Nil(test, config.backup)
+}
+
+func Test_Env_ConfigurationValidationSliceReplacement(test *testing.T) {
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("validation-slice-replacement", map[string]string{
+		"validationSlice.base.servers[0].port":     "0",
+		"validationSlice.base.servers[1].port":     "-1",
+		"validationSlice.override.servers[0].port": "9010",
+		"validationSlice.empty.servers":            "[]",
+	}))
+
+	type Server struct {
+		port int `validate:"positive"`
+	}
+
+	var config struct {
+		servers []Server
+	}
+
+	require.NotPanics(test, func() {
+		env.ConfigurationProperties(&config, "validationSlice.base", "validationSlice.override")
+	})
+	require.Equal(test, []Server{{port: 9010}}, config.servers)
+
+	require.NotPanics(test, func() {
+		env.ConfigurationProperties(&config, "validationSlice.base", "validationSlice.empty")
+	})
+	require.Empty(test, config.servers)
+
+	require.Panics(test, func() {
+		env.ConfigurationProperties(&config, "validationSlice.base")
+	})
+}
+
+func Test_Env_ConfigurationValidationMapMerge(test *testing.T) {
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("validation-map-merge", map[string]string{
+		"validationMap.base.servers.primary.port":             "0",
+		"validationMap.base.servers.primary.endpoint.port":    "9011",
+		"validationMap.base.servers.secondary.port":           "9012",
+		"validationMap.base.servers.secondary.endpoint.port":  "9013",
+		"validationMap.override.servers.primary.port":         "9010",
+		"validationMap.invalid.servers.primary.endpoint.port": "-1",
+	}))
+
+	type Endpoint struct {
+		port int `validate:"positive"`
+	}
+
+	type Server struct {
+		port     int `validate:"positive"`
+		endpoint Endpoint
+	}
+
+	config := struct {
+		servers map[string]Server
+	}{
+		servers: map[string]Server{"unconfigured": {}},
+	}
+
+	require.NotPanics(test, func() {
+		env.ConfigurationProperties(&config, "validationMap.base", "validationMap.override")
+	})
+
+	require.Equal(test, Server{port: 9010, endpoint: Endpoint{port: 9011}}, config.servers["primary"])
+	require.Equal(test, Server{port: 9012, endpoint: Endpoint{port: 9013}}, config.servers["secondary"])
+	require.Equal(test, Server{}, config.servers["unconfigured"])
+
+	require.Panics(test, func() {
+		env.ConfigurationProperties(&config, "validationMap.base", "validationMap.override", "validationMap.invalid")
+	})
+}
+
+func Test_Env_ConfigurationValidationExplicitMap(test *testing.T) {
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("validation-explicit-map", map[string]string{
+		"validationExplicitMap.servers.configured.port": "9010",
+	}))
+
+	type Server struct {
+		port int `validate:"positive"`
+	}
+
+	config := struct {
+		servers map[string]*Server `validate:""`
+	}{
+		servers: map[string]*Server{"default": {}},
+	}
+
+	require.Panics(test, func() {
+		env.ConfigurationProperties(&config, "validationExplicitMap")
+	})
+}
+
+func Test_Env_ConfigurationValidationCycles(test *testing.T) {
+	type Node struct {
+		name string `validate:"notBlank"`
+		next any    `validate:""`
+	}
+
+	first := &Node{name: "first"}
+	second := &Node{name: "second", next: first}
+	first.next = second
+
+	require.NotPanics(test, func() {
+		env.ConfigurationProperties(first)
+	})
+
+	second.name = ""
+	require.Panics(test, func() {
+		env.ConfigurationProperties(first)
+	})
+}
+
+func Test_Env_ConfigurationValidationOrder(test *testing.T) {
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("validation-order", map[string]string{
+		"validationOrder.first.port":  "0",
+		"validationOrder.second.port": "0",
+	}))
+
+	type Server struct {
+		port int `validate:"positive"`
+	}
+
+	var config struct {
+		first  Server
+		second Server
+	}
+
+	var failure any
+	func() {
+		defer func() { failure = recover() }()
+		env.ConfigurationProperties(&config, "validationOrder")
+	}()
+
+	require.NotNil(test, failure)
+	require.Contains(test, fmt.Sprint(failure), "first.port")
+}
+
+func Test_Env_ConfigurationValidationMapRetainedChild(test *testing.T) {
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("validation-map-retained-child", map[string]string{
+		"validationMapChild.base.servers.primary.port":          "9010",
+		"validationMapChild.base.servers.primary.endpoint.port": "0",
+		"validationMapChild.override.servers.primary.port":      "9011",
+	}))
+
+	type Endpoint struct {
+		port int `validate:"positive"`
+	}
+
+	type Server struct {
+		port     int
+		endpoint Endpoint
+	}
+
+	var config struct {
+		servers map[string]Server
+	}
+
+	require.Panics(test, func() {
+		env.ConfigurationProperties(&config, "validationMapChild.base", "validationMapChild.override")
+	})
+	require.Equal(test, 9011, config.servers["primary"].port)
+}
+
+func Test_Env_ConfigurationValidationUnboundPointer(test *testing.T) {
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("validation-unbound-pointer", map[string]string{
+		"validationUnboundPointer.server.unknown": "value",
+	}))
+
+	type Server struct {
+		port int `validate:"positive"`
+	}
+
+	var config struct {
+		server *Server `validate:""`
+	}
+
+	require.NotPanics(test, func() {
+		env.ConfigurationProperties(&config, "validationUnboundPointer")
+	})
+	require.Nil(test, config.server)
+}
+
+func Test_Env_ConfigurationValidationExpression(test *testing.T) {
+	type Config struct {
+		port     int    `validate:"#{$ >= 1024 && $ <= 65535}"`
+		protocol string `validate:"#{$ in ['tcp', 'udp']}"`
+		workers  int    `validate:"positive,#{$ % 4 == 0}"`
+	}
+
+	config := &Config{port: 9010, protocol: "udp", workers: 8}
+
+	require.NotPanics(test, func() {
+		env.ConfigurationProperties(config)
+	})
+
+	config.port = 80
+	require.Panics(test, func() {
+		env.ConfigurationProperties(config)
+	})
+
+	config.port = 9010
+	config.protocol = "http"
+	require.Panics(test, func() {
+		env.ConfigurationProperties(config)
+	})
+
+	config.protocol = "udp"
+	config.workers = 3
+	require.Panics(test, func() {
+		env.ConfigurationProperties(config)
+	})
+}
+
+func Test_Env_ConfigurationValidationExpressionPlaceholder(test *testing.T) {
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("validation-expression", map[string]string{
+		"validationExpression.minPort": "1024",
+	}))
+
+	config := struct {
+		port int `validate:"#{$ >= ${validationExpression.minPort}}"`
+	}{
+		port: 9010,
+	}
+
+	require.NotPanics(test, func() {
+		env.ConfigurationProperties(&config)
+	})
+
+	config.port = 80
+	require.Panics(test, func() {
+		env.ConfigurationProperties(&config)
+	})
+}
+
+func Test_Env_ConfigurationValidationExpressionMap(test *testing.T) {
+	type Server struct {
+		port int `validate:"#{$ >= 1024 && $ <= 65535}"`
+	}
+
+	config := struct {
+		servers map[string]Server `validate:""`
+	}{
+		servers: map[string]Server{"primary": {port: 9010}},
+	}
+
+	require.NotPanics(test, func() {
+		env.ConfigurationProperties(&config)
+	})
+
+	config.servers["primary"] = Server{port: 80}
+
+	require.Panics(test, func() {
+		env.ConfigurationProperties(&config)
+	})
+}
+
+func Test_Env_ConfigurationValidationExpressionNonBoolean(test *testing.T) {
+	config := struct {
+		port int `validate:"#{$ + 1}"`
+	}{
+		port: 9010,
+	}
+
+	require.Panics(test, func() {
+		env.ConfigurationProperties(&config)
+	})
 }

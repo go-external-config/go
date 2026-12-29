@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-errr/go/err"
 	"github.com/go-external-config/go/str"
+	"github.com/go-external-config/go/validation"
 	"github.com/go-jang/go/lang"
 	refl "github.com/go-jang/go/lang/reflect"
 	"github.com/go-jang/go/util/concurrent"
@@ -53,52 +54,64 @@ func ConfigurationProperties[T any](target *T, prefixes ...string) *T {
 func BindConfigurationPropertiesAny(target any, prefixes ...string) any {
 	targetValue := reflect.ValueOf(target).Elem()
 	sources := Instance().propertySources()
+	validationCtx := newValidationContext(targetValue)
 
-	for _, prefix := range prefixes {
-		bindConfigurationProperties(prefix, targetValue, sources)
+	if len(prefixes) == 0 {
+		validationCtx.validateOnly = true
+		bindConfigurationProperties(targetValue, "", nil, validationCtx)
 	}
 
+	for _, prefix := range prefixes {
+		bindConfigurationProperties(targetValue, prefix, sources, validationCtx)
+	}
+
+	validationCtx.targets.validate()
 	return target
 }
 
-func bindConfigurationProperties(prefix string, targetValue reflect.Value, sources []PropertySource) bool {
+func bindConfigurationProperties(targetValue reflect.Value, prefix string, sources []PropertySource, validationCtx validationContext) bool {
 	targetType := targetValue.Type()
+	validationCtx.targets.put(validationCtx.location)
 	bound := false
 
 	for i := 0; i < targetType.NumField(); i++ {
 		field := targetType.Field(i)
 		fieldValue := targetValue.Field(i)
+		fieldValidationCtx := validationCtx.withLocation(validationCtx.location.field(targetValue, i))
 
-		if bindConfigurationProperty(prefix+"."+field.Name, fieldValue, sources) {
-			bound = true
-			continue
+		if !validationCtx.validateOnly {
+			if bindConfigurationProperty(fieldValue, prefix+"."+field.Name, sources, fieldValidationCtx) {
+				bound = true
+			} else if unicode.IsUpper(rune(field.Name[0])) {
+				decapitalizedName := strings.ToLower(field.Name[:1]) + field.Name[1:]
+				if bindConfigurationProperty(fieldValue, prefix+"."+decapitalizedName, sources, fieldValidationCtx) {
+					bound = true
+				}
+			}
 		}
 
-		if unicode.IsUpper(rune(field.Name[0])) {
-			decapitalizedName := strings.ToLower(field.Name[:1]) + field.Name[1:]
-			if bindConfigurationProperty(prefix+"."+decapitalizedName, fieldValue, sources) {
-				bound = true
-			}
+		if _, validate := field.Tag.Lookup(validation.ValidateTag); validate {
+			fieldValidationCtx.collect(validationFieldValue(targetValue, i))
 		}
 	}
 
 	return bound
 }
 
-func bindConfigurationProperty(key string, targetValue reflect.Value, sources []PropertySource) bool {
+func bindConfigurationProperty(targetValue reflect.Value, key string, sources []PropertySource, validationCtx validationContext) bool {
 	switch targetValue.Kind() {
 	case reflect.Map:
-		return bindConfigurationMap(key, targetValue, sources)
+		return bindConfigurationMap(targetValue, key, sources, validationCtx)
 	case reflect.Slice:
-		return bindConfigurationSlice(key, targetValue, sources)
+		return bindConfigurationSlice(targetValue, key, sources, validationCtx)
 	case reflect.Struct, reflect.Pointer, reflect.Interface:
-		return bindConfigurationElement(key, targetValue, sources)
+		return bindConfigurationElement(targetValue, key, sources, validationCtx)
 	default:
-		return bindDirectProperty(key, targetValue, sources)
+		return bindDirectProperty(targetValue, key, sources, validationCtx)
 	}
 }
 
-func bindDirectProperty(key string, targetValue reflect.Value, sources []PropertySource) bool {
+func bindDirectProperty(targetValue reflect.Value, key string, sources []PropertySource, validationCtx validationContext) bool {
 	rawValue := Instance().lookupRawPropertyIn(key, sources)
 	if !rawValue.Present() {
 		return false
@@ -107,11 +120,15 @@ func bindDirectProperty(key string, targetValue reflect.Value, sources []Propert
 	value := ResolveRequiredPlaceholders(rawValue.Value())
 	converted := convertAsType(value, targetValue.Type())
 	refl.Settable(targetValue).Set(reflect.ValueOf(converted))
+	switch targetValue.Kind() {
+	case reflect.Struct, reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Array:
+		validationCtx.targets.remove(validationCtx.location.path)
+	}
 	return true
 }
 
-func bindConfigurationMap(key string, targetValue reflect.Value, sources []PropertySource) bool {
-	if bindDirectProperty(key, targetValue, sources) {
+func bindConfigurationMap(targetValue reflect.Value, key string, sources []PropertySource, validationCtx validationContext) bool {
+	if bindDirectProperty(targetValue, key, sources, validationCtx) {
 		return true
 	}
 
@@ -139,7 +156,8 @@ func bindConfigurationMap(key string, targetValue reflect.Value, sources []Prope
 			element.Set(existing)
 		}
 
-		if bindConfigurationElement(key+"."+name, element, sources) {
+		elementValidationCtx := validationCtx.withLocation(validationCtx.location.mapIndex(targetValue, mapKey, "["+strconv.Quote(name)+"]"))
+		if bindConfigurationElement(element, key+"."+name, sources, elementValidationCtx) {
 			targetValue.SetMapIndex(mapKey, element)
 		}
 	}
@@ -172,16 +190,17 @@ func discoverMapKeys(key string, sources []PropertySource) []string {
 	return result
 }
 
-func bindConfigurationSlice(key string, targetValue reflect.Value, sources []PropertySource) bool {
+func bindConfigurationSlice(targetValue reflect.Value, key string, sources []PropertySource, validationCtx validationContext) bool {
 	sliceType := targetValue.Type()
 	for _, source := range sources {
 		if source.HasProperty(key) {
 			if strings.TrimSpace(source.Property(key)) == "[]" {
 				refl.Settable(targetValue).Set(reflect.MakeSlice(sliceType, 0, 0))
+				validationCtx.targets.remove(validationCtx.location.path)
 				return true
 			}
 
-			return bindDirectProperty(key, targetValue, []PropertySource{source})
+			return bindDirectProperty(targetValue, key, []PropertySource{source}, validationCtx)
 		}
 
 		indices := discoverSliceIndices(key, source)
@@ -189,12 +208,14 @@ func bindConfigurationSlice(key string, targetValue reflect.Value, sources []Pro
 			continue
 		}
 
+		validationCtx.targets.remove(validationCtx.location.path)
 		result := reflect.MakeSlice(sliceType, len(indices), len(indices))
 		for i, index := range indices {
 			lang.Assert(index == i, "Non-contiguous slice indices for property %s", key)
 
 			elementKey := fmt.Sprintf("%s[%d]", key, index)
-			lang.Assert(bindConfigurationElement(elementKey, result.Index(i), []PropertySource{source}), "Cannot bind configuration element %s", elementKey)
+			elementValidationCtx := validationCtx.withLocation(validationCtx.location.index(result, i))
+			lang.Assert(bindConfigurationElement(result.Index(i), elementKey, []PropertySource{source}, elementValidationCtx), "Cannot bind configuration element %s", elementKey)
 		}
 
 		refl.Settable(targetValue).Set(result)
@@ -238,8 +259,8 @@ func discoverSliceIndices(key string, source PropertySource) []int {
 	return result
 }
 
-func bindConfigurationElement(key string, targetValue reflect.Value, sources []PropertySource) bool {
-	if bindDirectProperty(key, targetValue, sources) {
+func bindConfigurationElement(targetValue reflect.Value, key string, sources []PropertySource, validationCtx validationContext) bool {
+	if bindDirectProperty(targetValue, key, sources, validationCtx) {
 		return true
 	}
 
@@ -248,17 +269,18 @@ func bindConfigurationElement(key string, targetValue reflect.Value, sources []P
 		if !hasNestedProperties(key, sources) {
 			return false
 		}
-		return bindConfigurationProperties(key, targetValue, sources)
+		return bindConfigurationProperties(targetValue, key, sources, validationCtx)
 
 	case reflect.Pointer:
 		if targetValue.Type().Elem().Kind() != reflect.Struct || !hasNestedProperties(key, sources) {
 			return false
 		}
+		elementValidationCtx := validationCtx.withLocation(validationCtx.location.elem(targetValue))
 		if !targetValue.IsNil() {
-			return bindConfigurationProperties(key, targetValue.Elem(), sources)
+			return bindConfigurationProperties(targetValue.Elem(), key, sources, elementValidationCtx)
 		}
 		element := reflect.New(targetValue.Type().Elem())
-		if !bindConfigurationProperties(key, element.Elem(), sources) {
+		if !bindConfigurationProperties(element.Elem(), key, sources, elementValidationCtx) {
 			return false
 		}
 		refl.Settable(targetValue).Set(element)
@@ -272,7 +294,8 @@ func bindConfigurationElement(key string, targetValue reflect.Value, sources []P
 		if element.Kind() != reflect.Pointer || element.IsNil() || element.Type().Elem().Kind() != reflect.Struct {
 			return false
 		}
-		return bindConfigurationElement(key, element, sources)
+		elementValidationCtx := validationCtx.withLocation(validationCtx.location.elem(targetValue))
+		return bindConfigurationElement(element, key, sources, elementValidationCtx)
 
 	default:
 		return false
