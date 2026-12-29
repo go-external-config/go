@@ -419,10 +419,12 @@ var db struct {
   Pass string
 }
 
-env.ConfigurationProperties("db", &db)
+env.ConfigurationProperties(&db, "db")
 ```
 
 Property values are automatically converted to the corresponding Go field types during binding. In this example, `Port` is converted to an `int`, while the remaining fields are populated as strings. The same automatic type conversion applies when resolving individual properties using `env.Value[T]()`. 
+
+A single call to `env.ConfigurationProperties(target, prefixes...)` can apply multiple configuration prefixes. Prefixes are processed in the specified order, with later prefixes overriding earlier ones.
 
 Both exported and unexported struct fields are supported. For exported fields, the original field name is tried first, followed by its decapitalized form. For example, the `Host` field is bound using `db.Host` or `db.host`, in that order.
 
@@ -436,40 +438,42 @@ Existing values are preserved when no corresponding configuration properties are
 
 Property placeholders (`${...}`) and expressions (`#{...}`) are resolved before property values are converted to their target types.
 
+Values of type `time.Duration` support Go duration strings such as `100ms`, `5s`, `5m`, and `1h30m`.
+
 Example of initializing `http.Client` and `redis.Client` with shared default properties and overrides for the specific `component`:
 
 ```go
-var httpClient *http.Client = env.ConfigurationProperties("component.httpClient", env.ConfigurationProperties("httpClient", &http.Client{Transport: &http.Transport{}}))
-var redisClient *redis.Client = redis.NewClient(env.ConfigurationProperties("component.redis", env.ConfigurationProperties("redis", &redis.Options{})))
+var httpClient *http.Client = env.ConfigurationProperties(&http.Client{Transport: &http.Transport{}}, "httpClient", "component.httpClient")
+var redisClient *redis.Client = redis.NewClient(env.ConfigurationProperties(&redis.Options{}, "redis", "component.redis"))
 ```
 
 ```yaml
 httpClient:
-  timeout: '#{30 * time.Second}'
+  timeout: 30s
   transport:
     maxIdleConns: 100
     maxIdleConnsPerHost: 10
-    idleConnTimeout: '#{90 * time.Second}'
+    idleConnTimeout: 90s
 
 redis:
   addr: ${REDIS_HOST}:6379
   password: ${REDIS_PASSWORD}
   poolSize: 5
   minIdleConns: 1
-  connMaxIdleTime: '#{5 * time.Minute}'
-  dialTimeout: '#{5 * time.Second}'
-  readTimeout: '#{3 * time.Second}'
-  writeTimeout: '#{3 * time.Second}'
+  connMaxIdleTime: 5m
+  dialTimeout: 5s
+  readTimeout: 3s
+  writeTimeout: 3s
 
 component:
   httpClient:
-    timeout: '#{120 * time.Second}'
+    timeout: 120s
     transport:
       maxIdleConnsPerHost: 50
   redis:
     poolSize: 50
-    readTimeout: '#{10 * time.Second}'
-    writeTimeout: '#{30 * time.Second}'
+    readTimeout: 10s
+    writeTimeout: 30s
   ...
 ```
 
@@ -488,7 +492,7 @@ For example, consider the following configuration:
 ```yaml
 app:
   network:
-    timeout: '#{5 * time.Second}'
+    timeout: 5s
     servers:
       primary:
         host: localhost
@@ -505,21 +509,21 @@ The configuration can be bound to the following Go structs:
 
 ```go
 type Server struct {
-	host string
-	port int
+  host string
+  port int
 }
 
 type Network struct {
-	timeout time.Duration
-	servers map[string]*Server
+  timeout time.Duration
+  servers map[string]*Server
 }
 
 var config struct {
-	network  *Network
-	profiles []string
+  network  *Network
+  profiles []string
 }
 
-env.ConfigurationProperties("app", &config)
+env.ConfigurationProperties(&config, "app")
 ```
 
 #### Merging and Overriding Collections
@@ -541,6 +545,57 @@ Hierarchical binding relies on property sources that expose their property keys 
 Non-enumerable property sources can still provide individual property values. However, they cannot independently establish a configuration hierarchy or discover map keys and slice indices.
 
 Hierarchical binding is supported by `env.ConfigurationProperties()`. The `env.Value[T]()` and `env.BindProperties()` functions resolve individual properties and expressions without assembling hierarchical collections.
+
+### Configuration Properties Validation
+
+Configuration properties can be validated declaratively using the `validate` field tag.
+
+```go
+type ConnectionConfig struct {
+  timeout        time.Duration `validate:"min=100ms,max=30s"`
+  maxConnections int           `validate:"positive"`
+}
+
+type ServerConfig struct {
+  host       string           `validate:"notBlank"`
+  port       int              `validate:"min=1024,max=65535"`
+  protocol   string           `validate:"#{$ in ['tcp', 'udp']}"`
+  connection ConnectionConfig `validate:""`
+}
+
+server := env.ConfigurationProperties(&ServerConfig{
+  connection: ConnectionConfig{timeout: 5 * time.Second, maxConnections: 100},
+}, "server", "component.server")
+```
+
+```yaml
+server:
+  host: localhost
+  port: 8080
+  protocol: tcp
+
+component:
+  server:
+    port: 9090
+```
+
+Validation is performed after all configuration prefixes have been applied and fails on the first violated constraint.
+
+Validation covers the root object and nested objects traversed during binding. A field marked with `validate` also enables recursive validation of its existing contents, even when no corresponding configuration properties are defined. An empty tag (`validate:""`) enables nested validation without applying constraints to the field itself.
+
+Supported constraints:
+
+| Constraint | Description |
+| --- | --- |
+| `notNil` | Non-nil value |
+| `notEmpty` | Non-empty string, array, slice, or map |
+| `notBlank` | String containing non-whitespace characters |
+| `min=value`, `max=value` | Inclusive numeric or duration bounds, or length bounds for strings, arrays, slices, and maps. String length is measured in Unicode code points. |
+| `positive`, `positiveOrZero`, `negative`, `negativeOrZero` | Numeric sign constraints |
+| `regex=pattern` | String matching a regular expression |
+| `#{expression}` | Boolean expression, where `$` is the field value |
+
+Built-in constraints other than `notNil` skip nil pointers and interfaces. Multiple constraints are separated by commas. Quote arguments containing commas with single quotes, for example `regex='^[a-z]{2,10}$'`. Expression constraints use the same expression language, property placeholders, and context variables as configuration properties.
 
 ## Profiles
 
