@@ -28,10 +28,10 @@ To provide a concrete example, suppose you develop a component that uses a name 
 name := env.Value[string]("${name}")
 ```
 
-For container-managed beans, use the `value` field tag, see [go-beans](https://github.com/go-beans/go)
+Struct fields can be bound using the `value` tag through `env.ConfigurationProperties()`:  
 
 ```go
-name string `value:"${name}"`
+ name string `value:"${name}"`
 ```
 
 ## Accessing Command Line Properties
@@ -407,9 +407,11 @@ This allows an explicitly empty list to override a list defined in a lower-prior
 
 ## Configuration Properties
 
-Using `env.Value[string]("${property}")` to inject configuration properties can become cumbersome when working with multiple properties or hierarchical configuration. `go-external-config` provides an alternative approach that binds configuration properties directly to strongly typed Go structs.
+`env.ConfigurationProperties()` processes value tags to bind individual fields to explicitly specified properties or expressions. Value binding is non-recursive.  
+Specify configuration prefixes to bind multiple fields from a common location in the configuration hierarchy. Properties are bound recursively by field name,
+following the configuration tree.
 
-For example:
+For example, to bind properties under the `db` prefix:
 
 ```go
 var db struct {
@@ -424,17 +426,17 @@ env.ConfigurationProperties(&db, "db")
 
 Property values are automatically converted to the corresponding Go field types during binding. In this example, `Port` is converted to an `int`, while the remaining fields are populated as strings. The same automatic type conversion applies when resolving individual properties using `env.Value[T]()`. 
 
-A single call to `env.ConfigurationProperties(target, prefixes...)` can apply multiple configuration prefixes. Prefixes are processed in the specified order, with later prefixes overriding earlier ones.
+Value binding is performed first, followed by hierarchical binding for each specified prefix. Later prefixes override earlier values. If no prefixes are specified, only value binding is performed.
 
-Both exported and unexported struct fields are supported. For exported fields, the original field name is tried first, followed by its decapitalized form. For example, the `Host` field is bound using `db.Host` or `db.host`, in that order.
+Both exported and unexported struct fields are supported. During hierarchical binding, the original exported field name is tried first, followed by its decapitalized form. For example, the `Host` field is bound using `db.Host` or `db.host`, in that order.
 
-Configuration properties are bound recursively, including nested structs, pointers to structs, interface fields containing pointers to structs, maps with string keys, and slices.
+Hierarchical binding supports nested structs, pointers to structs, interface fields containing pointers to structs, maps with string keys, and slices.
 
 Interface fields are traversed recursively when they contain a non-nil pointer to a struct. Binding is performed against the concrete struct without replacing the existing object. Nil interfaces, interfaces containing typed nil pointers, and interfaces containing other types of values are not traversed recursively. The concrete implementation must be provided by the application.
 
 Recursive binding is driven by the configuration hierarchy rather than by the structure of the target object. Nested structs are traversed only when corresponding hierarchical properties exist.
 
-Existing values are preserved when no corresponding configuration properties are defined. During hierarchical binding, existing pointers to structs retain their identity, while nil pointers to structs are initialized only when at least one corresponding property is successfully bound.
+During hierarchical binding, existing values are preserved when no corresponding configuration properties are defined. Existing pointers to structs retain their identity, while nil pointers to structs are initialized only when at least one corresponding property is successfully bound.
 
 Property placeholders (`${...}`) and expressions (`#{...}`) are resolved before property values are converted to their target types.
 
@@ -544,11 +546,9 @@ Hierarchical binding relies on property sources that expose their property keys 
 
 Non-enumerable property sources can still provide individual property values. However, they cannot independently establish a configuration hierarchy or discover map keys and slice indices.
 
-Hierarchical binding is supported by `env.ConfigurationProperties()`. The `env.Value[T]()` and `env.BindProperties()` functions resolve individual properties and expressions without assembling hierarchical collections.
-
 ### Configuration Properties Validation
 
-Both `env.ConfigurationProperties()` and `env.BindProperties()` support declarative validation using the `validate` field tag. Validation is performed after all configuration prefixes have been applied or all `value`-tagged fields have been populated. Validation fails on the first violated constraint.
+`env.ConfigurationProperties()` supports declarative validation using the `validate` field tag. Validation is performed after all binding operations are complete and fails on the first violated constraint.
 
 ```go
 type ConnectionConfig struct {
@@ -559,7 +559,7 @@ type ConnectionConfig struct {
 type ServerConfig struct {
   host       string           `validate:"notBlank"`
   port       int              `validate:"min=1024,max=65535"`
-  protocol   string           `validate:"#{$ in ['tcp', 'udp']}"`
+  protocol   string           `value:"${transport.protocol:tcp}" validate:"#{$ in ['tcp', 'udp']}"`
   connection ConnectionConfig `validate:""`
 }
 
@@ -572,14 +572,11 @@ server := env.ConfigurationProperties(&ServerConfig{
 server:
   host: localhost
   port: 8080
-  protocol: tcp
 
 component:
   server:
     port: 9090
 ```
-
-Validation is performed after all configuration prefixes have been applied and fails on the first violated constraint.
 
 Validation covers the root object and nested objects traversed during binding. A field marked with `validate` also enables recursive validation of its existing contents, even when no corresponding configuration properties are defined. An empty tag (`validate:""`) enables nested validation without applying constraints to the field itself.
 

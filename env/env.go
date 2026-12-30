@@ -42,16 +42,27 @@ func ResolveRequiredPlaceholders(expression string) any {
 	return Instance().resolveRequiredPlaceholders(expression)
 }
 
-// Binds properties to the target struct using field names.
-// Prefixes are processed sequentially, with later prefixes overriding earlier ones.
+// Configures and validates the target object.
+//
+// Processes value tags to bind individual fields to explicitly specified
+// properties or expressions. Value binding is non-recursive.
+//
+// Specify configuration prefixes to bind multiple fields from a common location
+// in the configuration hierarchy. Properties are bound recursively by field name,
+// following the configuration tree.
+//
+// Value binding is performed first. Configuration prefixes are applied
+// sequentially, with later prefixes overriding earlier values.
+// Validation is performed after all binding is complete.
 func ConfigurationProperties[T any](target *T, prefixes ...string) *T {
 	BindConfigurationPropertiesAny(target, prefixes...)
 	return target
 }
 
-// Binds properties to the target struct using field names.
-// Prefixes are processed sequentially, with later prefixes overriding earlier ones.
+// BindConfigurationPropertiesAny is the non-generic equivalent of ConfigurationProperties.
 func BindConfigurationPropertiesAny(target any, prefixes ...string) any {
+	bindProperties(target)
+
 	targetValue := reflect.ValueOf(target).Elem()
 	sources := Instance().propertySources()
 	validationCtx := newValidationContext(targetValue)
@@ -314,14 +325,7 @@ func hasNestedProperties(key string, sources []PropertySource) bool {
 	return false
 }
 
-// Binds properties to the target struct using field tags.
-func BindProperties[T any](target *T) *T {
-	BindPropertiesAny(target)
-	return target
-}
-
-// Binds properties to the target struct using field tags.
-func BindPropertiesAny(target any) any {
+func bindProperties(target any) {
 	refl.ForEachTaggedField(target, ValueTag, func(field refl.Field) {
 		defer err.Catch(func(e any) {
 			panic(err.NewRuntimeExceptionFrom(fmt.Sprintf("Cannot bind configuration value '%s' to field '%s'", field.TagValue, field.Field.Name), e))
@@ -330,8 +334,6 @@ func BindPropertiesAny(target any) any {
 		converted := convertAsType(value, field.Type)
 		field.Value.Set(reflect.ValueOf(converted))
 	})
-
-	return BindConfigurationPropertiesAny(target)
 }
 
 // last wins

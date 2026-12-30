@@ -70,7 +70,7 @@ func Test_Env_ConfigurationProperties(t *testing.T) {
 	require.Equal(t, Port(333), db.port3)
 }
 
-func Test_Env_BindProperties(t *testing.T) {
+func Test_Env_ConfigurationPropertiesValueBinding(t *testing.T) {
 	env.RegisterPropertySource(env.MapPropertySourceOfMap("bind-properties", map[string]string{
 		"bind.db.host":  "localhost",
 		"bind.db.port1": "111",
@@ -86,7 +86,7 @@ func Test_Env_BindProperties(t *testing.T) {
 		port3 Port   `value:"${bind.db.port3}"`
 	}
 
-	actual := env.BindProperties(&db)
+	actual := env.ConfigurationProperties(&db)
 
 	require.Same(t, &db, actual)
 	require.Equal(t, "localhost", db.Host)
@@ -1293,7 +1293,7 @@ func Test_Env_ConfigurationValidationExpressionNonBoolean(test *testing.T) {
 	})
 }
 
-func Test_Env_BindPropertiesValidation(test *testing.T) {
+func Test_Env_ConfigurationValidationValueBinding(test *testing.T) {
 	source := env.MapPropertySourceOfMap("bind-validation", map[string]string{
 		"bindValidation.port":    "9010",
 		"bindValidation.timeout": "5s",
@@ -1314,7 +1314,7 @@ func Test_Env_BindPropertiesValidation(test *testing.T) {
 	}
 
 	require.NotPanics(test, func() {
-		require.Same(test, &config, env.BindProperties(&config))
+		require.Same(test, &config, env.ConfigurationProperties(&config))
 	})
 
 	require.Equal(test, 9010, config.port)
@@ -1323,13 +1323,30 @@ func Test_Env_BindPropertiesValidation(test *testing.T) {
 	source.SetProperty("bindValidation.port", "0")
 
 	require.Panics(test, func() {
-		env.BindProperties(&config)
+		env.ConfigurationProperties(&config)
 	})
 
 	source.SetProperty("bindValidation.port", "9010")
 	config.required.port = 0
 
 	require.Panics(test, func() {
-		env.BindProperties(&config)
+		env.ConfigurationProperties(&config)
 	})
+}
+
+func Test_Env_CombinedConfigurationProperties(test *testing.T) {
+	env.RegisterPropertySource(env.MapPropertySourceOfMap("combined-binding", map[string]string{
+		"combinedBinding.defaultPort": "0",
+		"combinedBinding.server.port": "9010",
+	}))
+
+	var config struct {
+		port    int           `value:"${combinedBinding.defaultPort}" validate:"positive"`
+		timeout time.Duration `value:"5s" validate:"positive"`
+	}
+
+	env.ConfigurationProperties(&config, "combinedBinding.server")
+
+	require.Equal(test, 9010, config.port)
+	require.Equal(test, 5*time.Second, config.timeout)
 }
