@@ -31,7 +31,7 @@ name := env.Value[string]("${name}")
 Struct fields can be bound using the `value` tag through `env.ConfigurationProperties()`:  
 
 ```go
- name string `value:"${name}"`
+name string `value:"${name}"`
 ```
 
 ## Accessing Command Line Properties
@@ -338,10 +338,10 @@ Custom preprocessors implement the `env.PropertySource` interface:
 
 ```go
 type PropertySource interface {
-    Name() string
-    HasProperty(key string) bool
-    Property(key string) string
-    Properties() map[string]string
+  Name() string
+  HasProperty(key string) bool
+  Property(key string) string
+  Properties() map[string]string
 }
 ```
 
@@ -391,19 +391,6 @@ The preceding example would be transformed into these properties:
 my.servers[0]=dev.example.com
 my.servers[1]=another.example.com
 ```
-
-An empty YAML list is represented as a property with the value `[]`:
-
-```yaml
-my:
-  servers: []
-```
-
-```properties
-my.servers=[]
-```
-
-This allows an explicitly empty list to override a list defined in a lower-priority property source.
 
 ## Configuration Properties
 
@@ -534,7 +521,7 @@ Maps and slices follow different overriding rules:
 
 - Hierarchically defined maps are merged across property sources and with existing map entries. Higher-priority properties override individual map entries or fields within map elements. Entries and fields without corresponding configuration properties retain their existing values.
 - Slices are replaced entirely by the highest-priority property source defining the slice. Elements and their fields are not merged with lower-priority sources.
-- An explicitly empty slice (`[]`) overrides previously defined slice values.
+- An explicitly empty slice (`my.servers=[]`) overrides previously defined slice values.
 - Existing collection values are preserved when no corresponding configuration properties are defined.
 - Slice indices must be contiguous and start at zero.
 
