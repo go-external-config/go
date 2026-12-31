@@ -132,11 +132,8 @@ func (this *Environment) matchesProfiles(profiles ...string) bool {
 		sign := match.NamedGroup("sign")
 
 		if word.Present() {
-			if _, found := activeProfiles[word.Value()]; found {
-				return true
-			} else {
-				return false
-			}
+			_, found := activeProfiles[word.Value()]
+			return found
 		}
 		switch sign.Value() {
 		case "&":
